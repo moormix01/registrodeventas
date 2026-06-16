@@ -1,205 +1,386 @@
 const express = require('express');
-const path = require('path');
+const path    = require('path');
 const { Pool } = require('pg');
 
-const app = express();
+const app  = express();
 const PORT = process.env.PORT || 3000;
-
-app.use(express.json());
+app.use(express.json({ limit: '4mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
   : null;
 
-const PLATFORMS = ['netflix','spotify','disney','hbo','max','prime','amazon','youtube','crunchyroll','twitch','paramount','apple tv','apple','deezer','canva','duolingo','plex','mubi'];
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function parseSale(text) {
-  const lower = text.toLowerCase();
+const PLATFORMS = ['netflix','spotify','disney','hbo','max','prime','amazon','youtube',
+  'crunchyroll','twitch','paramount','apple','deezer','canva','duolingo','plex','mubi','vix'];
 
-  let source = null;
-  if (lower.includes('proveedor') || lower.includes('provider')) source = 'provider';
-  else if (lower.includes('propio') || lower.includes('stock propio') || lower.includes('mio') || lower.includes('own')) source = 'own';
-
-  let type = null;
-  if (lower.includes('perfil') || lower.includes('profile')) type = 'profile';
-  else if (lower.includes('completa') || lower.includes('full') || lower.includes('entera') || lower.includes('cuenta completa')) type = 'full';
-
-  let platform = null;
-  for (const p of PLATFORMS) { if (lower.includes(p)) { platform = p; break; } }
-
-  // Client name after "para", "cliente", etc.
-  let clientName = null;
-  const cm = text.match(/(?:para|cliente|a|comprador)\s+([A-Za-z\u00C0-\u017E][A-Za-z\u00C0-\u017E\s]{1,28})(?=\s+(?:precio|a\s*\$|\$|\d|mes|orden|nombre)|[,.]|$)/i);
-  if (cm) clientName = cm[1].trim();
-
-  let price = null;
-  const pm = text.match(/(?:precio|a|por|vale|cuesta)\s*\$?\s*(\d+(?:[.,]\d{1,2})?)/i) || text.match(/\$\s*(\d+(?:[.,]\d{1,2})?)/);
-  if (pm) price = parseFloat(pm[1].replace(',', '.'));
-
-  let duration = null;
-  const dm = text.match(/(\d+)\s*mes(?:es)?/i);
-  if (dm) duration = parseInt(dm[1]);
-  else if (lower.includes('mes')) duration = 1;
-
-  // Profile count
-  let profileCount = 1;
-  const pcm = text.match(/(\d+)\s*(?:perfiles?|slots?|espacios?)/i);
-  if (pcm) profileCount = parseInt(pcm[1]);
-
-  // Base name for auto-numbering profiles
-  // Patterns: "nombrelos gamsgo", "llamados gamsgo", "nombre base gamsgo", "nombre gamsgo"
-  let baseName = null;
-  const bnm = text.match(/(?:nombra(?:los?)?|llama(?:los?)?|nombre(?:s)?\s*(?:base)?|llamen)\s+([A-Za-z\u00C0-\u017E][A-Za-z\u00C0-\u017E0-9]{1,25})(?:\s+(?:con\s+num(?:ero)?s?|y\s+num(?:ero)?s?|numerados?))?/i);
-  if (bnm) baseName = bnm[1].trim();
-
-  // Order numbers: "ordenes 101 102 103", "orden 123", "pedidos ORD-1, ORD-2"
-  let orderNumbers = [];
-  // Multiple order numbers separated by commas/spaces
-  const onMultiple = text.match(/(?:ordenes?|pedidos?|refs?)\s+((?:[\w-]+[\s,]+){1,20}[\w-]+)/i);
-  if (onMultiple) {
-    orderNumbers = onMultiple[1].split(/[\s,]+/).map(n => n.trim()).filter(n => n.length > 0);
-  } else {
-    // Single order number
-    const onSingle = text.match(/(?:orden|pedido|ref|#)\s*[:#]?\s*([A-Za-z0-9-]{2,20})/i);
-    if (onSingle) orderNumbers = [onSingle[1]];
-  }
-
-  return { source, type, platform, clientName, price, duration, profileCount, baseName, orderNumbers };
+function extractPlatform(t) {
+  const l = t.toLowerCase();
+  return PLATFORMS.find(p => l.includes(p)) || null;
+}
+function extractEmail(t) {
+  const m = t.match(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/i);
+  return m ? m[0] : null;
+}
+function extractPrice(t) {
+  const m = t.match(/(?:precio|a|vale|cuesta|por|:)?\s*\$?\s*(\d+(?:[.,]\d{1,2})?)/i)
+          || t.match(/\$\s*(\d+(?:[.,]\d{1,2})?)/);
+  return m ? parseFloat(m[1].replace(',','.')) : null;
+}
+function extractDays(t) {
+  const m = t.match(/(\d+)\s*d[ií]a/i);
+  if (m) return parseInt(m[1]);
+  if (/esta\s+semana/.test(t)) return 7;
+  if (/este\s+mes/.test(t))   return 30;
+  if (/mañana/.test(t))       return 1;
+  return 7;
+}
+function extractNewEmail(t) {
+  const emails = [...t.matchAll(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi)].map(m=>m[0]);
+  return emails.length >= 2 ? { old: emails[0], nuevo: emails[1] } : null;
 }
 
-// Build list of profiles to create based on intent
-function buildProfileList(intent) {
-  const cnt = intent.profileCount || 1;
-  const profiles = [];
-  for (let i = 0; i < cnt; i++) {
-    let name = null;
-    if (intent.baseName) {
-      name = intent.baseName + (i + 1);
-    } else if (intent.clientName) {
-      name = cnt > 1 ? intent.clientName + ' ' + (i + 1) : intent.clientName;
+// ─── Intent detection ─────────────────────────────────────────────────────────
+
+function detectIntent(text) {
+  const l = text.toLowerCase();
+
+  if (/venc|caduc|expirar|por\s+vencer|cu[aá]nto\s+(?:les?\s+)?queda/.test(l))
+    return { intent: 'expiring', dias: extractDays(l) };
+
+  if (/registr|nueva?\s+venta|anotar|guardar\s+venta|agrega[r ]/.test(l)) {
+    if (/perfil/.test(l))              return { intent: 'show_form', form: 'profile', platform: extractPlatform(l) };
+    if (/complet|entera|full/.test(l)) return { intent: 'show_form', form: 'full',    platform: extractPlatform(l) };
+    return { intent: 'ask_type' };
+  }
+
+  if (/actualiz|cambia[r ]?\s*(?:el\s+)?correo|reemplaz\w*\s*(?:el\s+)?correo|modific\w*\s*(?:el\s+)?correo/.test(l)) {
+    const emails = extractNewEmail(l);
+    return { intent: 'update_email', emails };
+  }
+
+  if (/actualiz|cambia[r ]?\s*(?:la\s+)?clave|cambia[r ]?\s*(?:la\s+)?contrase/.test(l)) {
+    return { intent: 'update_pass' };
+  }
+
+  if (/pedido|n[uú]m(?:ero)?\s*(?:de\s+)?orden|order\s+n[uú]m|historial\s+de/.test(l)) {
+    const email = extractEmail(text);
+    const nameM = text.match(/(?:de|del?)\s+([A-Za-z\u00C0-\u017E][A-Za-z\u00C0-\u017E\s]{2,25})(?:\s|$)/i);
+    return { intent: 'search_orders', query: email || (nameM ? nameM[1].trim() : null), raw: text };
+  }
+
+  if (/cu[aá]nto\s+stock|stock\s+disponible|inventario|cu[aá]ntas?\s+cuenta|hay\s+disponible/.test(l))
+    return { intent: 'stock' };
+
+  if (/busca[r ]?\s*(?:una\s+)?cuenta|hay\s+(?:cuenta|netflix|disney|spotify|hbo)/.test(l))
+    return { intent: 'search_account', platform: extractPlatform(l),
+             source: l.includes('propio') ? 'own' : l.includes('proveed') ? 'provider' : 'ambos' };
+
+  if (/hola|buenas|buen[ao]s?\s+d[ií]as|buen[ao]s?\s+tarde|inicio|start/.test(l))
+    return { intent: 'greeting' };
+
+  if (/ayuda|qu[eé]\s+puedes|comandos|opciones|help/.test(l))
+    return { intent: 'help' };
+
+  return { intent: 'unknown', raw: text };
+}
+
+// ─── DB operations ────────────────────────────────────────────────────────────
+
+async function getExpiring(dias) {
+  const [fa, ps] = await Promise.all([
+    pool.query(`
+      SELECT platform, client_name, email, account_source,
+             (purchase_date + (duration * INTERVAL '30 days'))::date AS vence,
+             EXTRACT(DAY FROM (purchase_date + (duration * INTERVAL '30 days')) - NOW())::int AS dias_restantes
+      FROM full_account_sales
+      WHERE status='active' AND duration IS NOT NULL
+        AND (purchase_date + (duration * INTERVAL '30 days')) BETWEEN NOW() AND NOW() + ($1 || ' days')::INTERVAL
+      ORDER BY vence ASC`, [dias]),
+    pool.query(`
+      SELECT pg.platform, ps.client_name, pg.email, pg.account_source,
+             (ps.purchase_date + (pg.duration * INTERVAL '30 days'))::date AS vence,
+             EXTRACT(DAY FROM (ps.purchase_date + (pg.duration * INTERVAL '30 days')) - NOW())::int AS dias_restantes
+      FROM profile_sales ps JOIN profile_groups pg ON pg.id = ps.group_id
+      WHERE ps.status='active' AND pg.duration IS NOT NULL
+        AND (ps.purchase_date + (pg.duration * INTERVAL '30 days')) BETWEEN NOW() AND NOW() + ($1 || ' days')::INTERVAL
+      ORDER BY vence ASC`, [dias])
+  ]);
+  return { completas: fa.rows, perfiles: ps.rows };
+}
+
+async function getStock() {
+  const [p, o] = await Promise.all([
+    pool.query(`SELECT platform, COUNT(*) AS n FROM provider_accounts WHERE status='active'   GROUP BY platform ORDER BY n DESC`),
+    pool.query(`SELECT platform, COUNT(*) AS n FROM own_accounts        WHERE status='available' GROUP BY platform ORDER BY n DESC`)
+  ]);
+  return { proveedor: p.rows, propio: o.rows };
+}
+
+async function searchOrders(query) {
+  const pat = '%' + query + '%';
+  const [fa, ps] = await Promise.all([
+    pool.query(`
+      SELECT order_number, platform, client_name, email, sale_price, purchase_date, account_source
+      FROM full_account_sales WHERE email ILIKE $1 OR client_name ILIKE $1 OR order_number ILIKE $1
+      ORDER BY purchase_date DESC LIMIT 20`, [pat]),
+    pool.query(`
+      SELECT ps.order_number, pg.platform, ps.client_name, pg.email, pg.price_per_profile AS sale_price,
+             ps.purchase_date, pg.account_source
+      FROM profile_sales ps JOIN profile_groups pg ON pg.id = ps.group_id
+      WHERE pg.email ILIKE $1 OR ps.client_name ILIKE $1 OR ps.order_number ILIKE $1
+      ORDER BY ps.purchase_date DESC LIMIT 20`, [pat])
+  ]);
+  return { completas: fa.rows, perfiles: ps.rows };
+}
+
+async function searchAccounts(platform, source) {
+  const pat = '%' + (platform||'') + '%';
+  const res = {};
+  if (source === 'provider' || source === 'ambos') {
+    const r = await pool.query(`SELECT id,email,platform FROM provider_accounts WHERE status='active'    AND platform ILIKE $1 LIMIT 5`, [pat]);
+    res.proveedor = r.rows;
+  }
+  if (source === 'own' || source === 'ambos') {
+    const r = await pool.query(`SELECT id,email,platform FROM own_accounts    WHERE status='available' AND platform ILIKE $1 LIMIT 5`, [pat]);
+    res.stock_propio = r.rows;
+  }
+  return res;
+}
+
+async function updateEmail(oldEmail, newEmail, newPass) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const log = [];
+    const passSet = newPass ? ', password=$2' : '';
+    const params  = newPass ? [newEmail, newPass, oldEmail] : [newEmail, oldEmail];
+    const refOld  = newPass ? '$3' : '$2';
+    for (const t of ['provider_accounts','own_accounts','full_account_sales','profile_groups']) {
+      const r = await client.query(`UPDATE ${t} SET email=$1${passSet} WHERE email=${refOld} RETURNING id`, params);
+      if (r.rowCount > 0) log.push(`${t} (${r.rowCount} fila${r.rowCount>1?'s':''})`);
     }
-    const orderNum = intent.orderNumbers.length > 0
-      ? (intent.orderNumbers[i] || intent.orderNumbers[0])
-      : null;
-    profiles.push({ name, orderNumber: orderNum });
-  }
-  return profiles;
+    await client.query('COMMIT');
+    return { ok: true, log };
+  } catch(e) {
+    await client.query('ROLLBACK');
+    return { ok: false, error: e.message };
+  } finally { client.release(); }
 }
 
-app.get('/api/healthz', (_req, res) => res.json({ ok: true }));
+// ─── Register sale ────────────────────────────────────────────────────────────
 
 app.post('/api/register', async (req, res) => {
-  if (!pool) return res.status(503).json({ error: 'DATABASE_URL no configurada' });
-  const { type, source, accountId, price, platform, email, password, duration, profiles } = req.body;
-  const today = new Date().toISOString().split('T')[0];
+  if (!pool) return res.status(503).json({ error: 'Sin base de datos' });
+  const { type, source, platform, email, password, price, duration, accountId, profiles } = req.body;
+  const today  = new Date().toISOString().split('T')[0];
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     let saleId;
-
     if (type === 'full') {
-      const p = profiles && profiles[0] ? profiles[0] : {};
+      const p = (profiles||[])[0] || {};
       const r = await client.query(
-        'INSERT INTO full_account_sales (email,password,platform,client_name,sale_price,purchase_date,account_source,account_id,status,duration,order_number) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,\'active\',$9,$10) RETURNING id',
+        `INSERT INTO full_account_sales
+           (email,password,platform,client_name,sale_price,purchase_date,account_source,account_id,status,duration,order_number)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active',$9,$10) RETURNING id`,
         [email, password, platform, p.name||null, price||null, today, source, accountId||null, duration||null, p.orderNumber||null]
       );
       saleId = r.rows[0].id;
-      if (accountId && source === 'own') await client.query('UPDATE own_accounts SET status=\'sold\' WHERE id=$1', [accountId]);
-      else if (accountId && source === 'provider') await client.query('UPDATE provider_accounts SET status=\'in_use\' WHERE id=$1', [accountId]);
+      if (accountId) {
+        if (source==='own')      await client.query("UPDATE own_accounts      SET status='sold'   WHERE id=$1",[accountId]);
+        if (source==='provider') await client.query("UPDATE provider_accounts SET status='in_use' WHERE id=$1",[accountId]);
+      }
     } else {
-      const cnt = profiles ? profiles.length : 1;
-      const ppp = price || null;
+      const cnt   = (profiles||[]).length || 1;
       const total = price ? price * cnt : null;
-      const firstName = profiles && profiles[0] ? profiles[0].name : null;
       const g = await client.query(
-        'INSERT INTO profile_groups (email,password,platform,duration,profiles_count,price_per_profile,sale_price,account_source,account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
-        [email, password, platform, duration||null, cnt, ppp, total, source, accountId||null]
+        `INSERT INTO profile_groups (email,password,platform,duration,profiles_count,price_per_profile,sale_price,account_source,account_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        [email, password, platform, duration||null, cnt, price||null, total, source, accountId||null]
       );
       saleId = g.rows[0].id;
-      for (const prof of (profiles || [{ name: firstName, orderNumber: null }])) {
+      for (const p of (profiles||[{name:null,orderNumber:null}])) {
         await client.query(
-          'INSERT INTO profile_sales (group_id,client_name,purchase_date,status,order_number) VALUES ($1,$2,$3,\'active\',$4)',
-          [saleId, prof.name||null, today, prof.orderNumber||null]
+          "INSERT INTO profile_sales (group_id,client_name,purchase_date,status,order_number) VALUES ($1,$2,$3,'active',$4)",
+          [saleId, p.name||null, today, p.orderNumber||null]
         );
       }
-      if (accountId && source === 'own') await client.query('UPDATE own_accounts SET status=\'sold\' WHERE id=$1', [accountId]);
-      else if (accountId && source === 'provider') await client.query('UPDATE provider_accounts SET status=\'in_use\' WHERE id=$1', [accountId]);
+      if (accountId) {
+        if (source==='own')      await client.query("UPDATE own_accounts      SET status='sold'   WHERE id=$1",[accountId]);
+        if (source==='provider') await client.query("UPDATE provider_accounts SET status='in_use' WHERE id=$1",[accountId]);
+      }
     }
     await client.query('COMMIT');
     res.json({ id: saleId });
-  } catch (e) {
+  } catch(e) {
     await client.query('ROLLBACK');
     res.status(500).json({ error: e.message });
-  } finally {
-    client.release();
-  }
+  } finally { client.release(); }
 });
+
+// ─── Search accounts endpoint ─────────────────────────────────────────────────
+
+app.post('/api/accounts/search', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Sin base de datos' });
+  const { source, platform } = req.body;
+  try { res.json(await searchAccounts(platform, source)); }
+  catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Main chat endpoint ───────────────────────────────────────────────────────
 
 app.post('/api/chat', async (req, res) => {
-  const { message } = req.body;
-  if (!pool) return res.json({ type: 'error', text: 'Configura DATABASE_URL en Render para usar el asistente.' });
+  const { message, action, data } = req.body;
 
-  const lower = message.toLowerCase().trim();
-  const CONFIRM = ['si','sí','si.','sí.','yes','dale','ok','confirmar','confirma','listo','correcto','va','vamos','registra','hazlo','adelante','perfecto'];
-  const CANCEL  = ['no','no.','cancelar','cancela','cancel','nope','para','stop'];
-
-  if (CONFIRM.some(w => lower === w)) return res.json({ type: 'confirm' });
-  if (CANCEL.some(w => lower === w))  return res.json({ type: 'cancel', text: 'Cancelado. Que otra venta quieres registrar?' });
-
-  const intent = parseSale(message);
-  const missing = [];
-  if (!intent.source)   missing.push('**proveedor** o **stock propio**');
-  if (!intent.type)     missing.push('**perfil** o **cuenta completa**');
-  if (!intent.platform) missing.push('la **plataforma** (Disney, Netflix...)');
-
-  if (!intent.source && !intent.type && !intent.platform) {
-    return res.json({
-      type: 'hint',
-      text: 'Dime que venta quieres registrar. Ejemplos:\n\n"Disney proveedor 7 perfiles nombrelos gamsgo precio 5"\n"Netflix proveedor cuenta completa para Juan precio 15"\n"Spotify stock propio perfil para Maria precio 8"'
-    });
+  // Direct DB actions confirmed by user
+  if (action === 'do_update_email') {
+    if (!pool) return res.json({ reply: '❌ Sin base de datos.' });
+    try {
+      const r = await updateEmail(data.old, data.nuevo, data.pass||null);
+      if (r.ok) {
+        const where = r.log.length ? r.log.join(', ') : 'ninguna tabla (correo no encontrado)';
+        return res.json({ reply: `✅ Correo actualizado correctamente.\nActualizado en: ${where}` });
+      }
+      return res.json({ reply: '❌ Error: ' + r.error });
+    } catch(e) { return res.json({ reply: '❌ Error: ' + e.message }); }
   }
 
-  if (missing.length > 0) {
-    return res.json({ type: 'missing', text: 'Casi lo tengo! Solo me falta: ' + missing.join(' y ') + '. Puedes completarlo?', intent });
+  if (!pool) {
+    return res.json({ reply: '⚠️ La base de datos no está configurada todavía.\nSigue los pasos del panel lateral para agregar DATABASE_URL en Render.' });
   }
 
-  // Build profile list
-  const profileList = buildProfileList(intent);
+  const { intent, dias, emails, platform, source, query, form } = detectIntent(message);
 
-  // Search available account
-  let account = null;
   try {
-    const table   = intent.source === 'provider' ? 'provider_accounts' : 'own_accounts';
-    const statusV = intent.source === 'provider' ? 'active' : 'available';
-    const r = await pool.query(
-      'SELECT id,email,password,platform FROM ' + table + ' WHERE status=$1 AND platform ILIKE $2 ORDER BY id ASC LIMIT 1',
-      [statusV, '%' + intent.platform + '%']
-    );
-    if (r.rows.length > 0) account = r.rows[0];
-  } catch (_) {}
+    // ── Greeting ─────────────────────────────────────────────────────────────
+    if (intent === 'greeting') {
+      return res.json({ reply: '¡Hola! 👋 ¿Qué necesitas hoy?\n\nPuedo ayudarte con:\n• Registrar ventas\n• Ver cuentas por vencer\n• Buscar pedidos por correo\n• Ver stock disponible\n• Actualizar correos en toda la base de datos' });
+    }
 
-  const pDisplay = intent.platform.charAt(0).toUpperCase() + intent.platform.slice(1);
-  const sDisplay = intent.source === 'provider' ? 'Proveedor' : 'Stock Propio';
-  const tDisplay = intent.type === 'full' ? 'Cuenta Completa' : 'Perfil';
+    // ── Help ─────────────────────────────────────────────────────────────────
+    if (intent === 'help') {
+      return res.json({ reply: '📋 **Lo que puedo hacer:**\n\n📝 *Registrar ventas*\n• "Registrar perfil Disney"\n• "Registrar cuenta completa Netflix"\n• O usa el botón + del menú\n\n📅 *Vencimientos*\n• "Qué cuentas vencen esta semana"\n• "Qué vence en 15 días"\n\n🔍 *Buscar pedidos*\n• "Dame los pedidos del correo usuario@gmail.com"\n• "Pedidos del cliente Juan"\n\n📦 *Stock*\n• "Cuánto stock disponible hay"\n• "Buscar cuenta Disney en proveedor"\n\n✏️ *Actualizar correo*\n• "Reemplaza viejo@correo.com por nuevo@correo.com"\n\n🖼️ *Leer imágenes*\n• Pega o adjunta una captura de pantalla' });
+    }
 
-  const summary = {
-    platform:    pDisplay,
-    source:      sDisplay,
-    type:        tDisplay,
-    price:       intent.price,
-    duration:    intent.duration,
-    profileList,
-    account:     account ? account.email : null
-  };
+    // ── Show registration form ────────────────────────────────────────────────
+    if (intent === 'show_form') {
+      return res.json({
+        reply: form === 'profile'
+          ? `Claro, voy a registrar un perfil${platform ? ' de **'+platform.charAt(0).toUpperCase()+platform.slice(1)+'**' : ''}. Completa el formulario:`
+          : `Claro, voy a registrar una cuenta completa${platform ? ' de **'+platform.charAt(0).toUpperCase()+platform.slice(1)+'**' : ''}. Completa el formulario:`,
+        action: form === 'profile' ? 'show_profile_form' : 'show_full_form',
+        prefill: { platform: platform || '' }
+      });
+    }
 
-  if (account) {
-    return res.json({ type: 'confirm_prompt', summary, intent, profileList, account });
-  } else {
-    return res.json({ type: 'no_account', summary, intent, profileList });
+    // ── Ask type ──────────────────────────────────────────────────────────────
+    if (intent === 'ask_type') {
+      return res.json({ reply: '¿Qué tipo de venta quieres registrar?', action: 'ask_type' });
+    }
+
+    // ── Expiring accounts ─────────────────────────────────────────────────────
+    if (intent === 'expiring') {
+      const r = await getExpiring(dias);
+      const total = r.completas.length + r.perfiles.length;
+      if (total === 0) {
+        return res.json({ reply: `✅ No hay cuentas que venzan en los próximos **${dias} días**.` });
+      }
+      let reply = `📅 **Cuentas que vencen en ${dias} días** (${total} total):\n\n`;
+      if (r.completas.length) {
+        reply += `**Cuentas completas (${r.completas.length}):**\n`;
+        r.completas.forEach(c => {
+          const dias_r = c.dias_restantes != null ? ` — ${c.dias_restantes}d` : '';
+          reply += `• ${c.platform?.toUpperCase()||'?'} | ${c.client_name||'—'} | ${c.email}${dias_r} → vence ${c.vence}\n`;
+        });
+        reply += '\n';
+      }
+      if (r.perfiles.length) {
+        reply += `**Perfiles (${r.perfiles.length}):**\n`;
+        r.perfiles.forEach(p => {
+          const dias_r = p.dias_restantes != null ? ` — ${p.dias_restantes}d` : '';
+          reply += `• ${p.platform?.toUpperCase()||'?'} | ${p.client_name||'—'} | ${p.email}${dias_r} → vence ${p.vence}\n`;
+        });
+      }
+      return res.json({ reply });
+    }
+
+    // ── Stock ─────────────────────────────────────────────────────────────────
+    if (intent === 'stock') {
+      const s = await getStock();
+      let reply = '📦 **Stock disponible:**\n\n';
+      if (s.proveedor.length) {
+        reply += '**Proveedor:**\n';
+        s.proveedor.forEach(r => reply += `• ${r.platform?.toUpperCase()||'?'}: ${r.n} cuenta${r.n>1?'s':''}\n`);
+        reply += '\n';
+      } else reply += '_Proveedor: sin stock_\n\n';
+      if (s.propio.length) {
+        reply += '**Stock propio:**\n';
+        s.propio.forEach(r => reply += `• ${r.platform?.toUpperCase()||'?'}: ${r.n} cuenta${r.n>1?'s':''}\n`);
+      } else reply += '_Stock propio: sin cuentas disponibles_';
+      return res.json({ reply });
+    }
+
+    // ── Search orders ─────────────────────────────────────────────────────────
+    if (intent === 'search_orders') {
+      if (!query) return res.json({ reply: '¿De qué correo o cliente quieres los pedidos? Dime el correo o nombre.' });
+      const r = await searchOrders(query);
+      const total = r.completas.length + r.perfiles.length;
+      if (total === 0) return res.json({ reply: `🔍 No encontré pedidos para **"${query}"**.` });
+      let reply = `🔍 **Pedidos para "${query}"** (${total} resultado${total>1?'s':''}):\n\n`;
+      if (r.completas.length) {
+        reply += `**Cuentas completas:**\n`;
+        r.completas.forEach(x => reply += `• Orden: **${x.order_number||'sin orden'}** | ${x.platform?.toUpperCase()||'?'} | ${x.client_name||'—'} | $${x.sale_price||'—'} | ${x.purchase_date?.toISOString?.()?.split('T')[0]||x.purchase_date||'—'}\n`);
+        reply += '\n';
+      }
+      if (r.perfiles.length) {
+        reply += `**Perfiles:**\n`;
+        r.perfiles.forEach(x => reply += `• Orden: **${x.order_number||'sin orden'}** | ${x.platform?.toUpperCase()||'?'} | ${x.client_name||'—'} | $${x.sale_price||'—'} | ${x.purchase_date?.toISOString?.()?.split('T')[0]||x.purchase_date||'—'}\n`);
+      }
+      return res.json({ reply });
+    }
+
+    // ── Search account ────────────────────────────────────────────────────────
+    if (intent === 'search_account') {
+      if (!platform) return res.json({ reply: '¿Qué plataforma quieres buscar? (Ej: Netflix, Disney, Spotify...)' });
+      const r = await searchAccounts(platform, source||'ambos');
+      let reply = `🔍 **Cuentas disponibles de ${platform.charAt(0).toUpperCase()+platform.slice(1)}:**\n\n`;
+      let found = false;
+      if (r.proveedor?.length) { reply += `**Proveedor:**\n`; r.proveedor.forEach(a => reply += `• ${a.email}\n`); reply+='\n'; found=true; }
+      if (r.stock_propio?.length) { reply += `**Stock propio:**\n`; r.stock_propio.forEach(a => reply += `• ${a.email}\n`); found=true; }
+      if (!found) reply += '_No hay cuentas disponibles de esta plataforma._';
+      return res.json({ reply });
+    }
+
+    // ── Update email ──────────────────────────────────────────────────────────
+    if (intent === 'update_email') {
+      if (!emails) {
+        return res.json({ reply: 'Para actualizar un correo necesito los dos. Ejemplo:\n_"Reemplaza correo **viejo@correo.com** por **nuevo@correo.com**"_' });
+      }
+      return res.json({
+        reply: `¿Confirmas este cambio de correo en **todas** las tablas?\n\n• Correo actual: \`${emails.old}\`\n• Correo nuevo: \`${emails.nuevo}\`\n\n_(Se actualizará en: proveedor, stock propio, ventas completas y grupos de perfiles)_`,
+        action: 'confirm_update_email',
+        data: emails
+      });
+    }
+
+    if (intent === 'update_pass') {
+      return res.json({ reply: 'Para actualizar la contraseña dime:\n_"Reemplaza **viejo@correo.com** por **nuevo@correo.com**"_ si cambió el correo, o dime el correo y la nueva contraseña.' });
+    }
+
+    // ── Unknown ───────────────────────────────────────────────────────────────
+    return res.json({
+      reply: 'No entendí bien eso 🤔 Puedo ayudarte con:\n\n• Registrar venta (perfil o completa)\n• Ver cuentas por vencer\n• Buscar pedidos\n• Ver stock disponible\n• Actualizar correos\n\nEscribe **"ayuda"** para ver todos los comandos.'
+    });
+
+  } catch(e) {
+    return res.json({ reply: '❌ Error interno: ' + e.message });
   }
 });
 
+app.get('/api/healthz', (_req, res) => res.json({ ok: true, db: !!pool }));
 app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-app.listen(PORT, () => console.log('Servidor en puerto', PORT));
+app.listen(PORT, () => console.log('Puerto', PORT));
