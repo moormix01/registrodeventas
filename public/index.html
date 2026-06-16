@@ -14,7 +14,7 @@
     .chat{flex:1;overflow-y:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px;}
     .chat::-webkit-scrollbar{width:4px;}
     .chat::-webkit-scrollbar-thumb{background:rgba(0,212,255,.15);border-radius:4px;}
-    .msg{display:flex;gap:10px;max-width:90%;}
+    .msg{display:flex;gap:10px;max-width:92%;}
     .msg.user{align-self:flex-end;flex-direction:row-reverse;}
     .av{width:34px;height:34px;border-radius:10px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:16px;}
     .av.bot{background:rgba(0,212,255,.08);border:1px solid rgba(0,212,255,.15);}
@@ -29,6 +29,16 @@
     .card .lbl{color:rgba(226,232,240,.45);font-size:13px;}
     .card .val{color:#e2e8f0;font-weight:600;font-size:13px;}
     .acnt{background:rgba(16,185,129,.07);border:1px solid rgba(16,185,129,.2);color:#10b981;border-radius:8px;padding:5px 12px;font-size:12px;font-family:monospace;margin-top:8px;display:inline-block;}
+    /* Profile list */
+    .prof-list{background:#0a0f1e;border:1px solid rgba(124,58,237,.2);border-radius:12px;padding:10px 12px;margin-top:8px;max-height:180px;overflow-y:auto;}
+    .prof-list::-webkit-scrollbar{width:3px;}
+    .prof-list::-webkit-scrollbar-thumb{background:rgba(124,58,237,.3);border-radius:3px;}
+    .prof-item{display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.03);font-size:12px;}
+    .prof-item:last-child{border:none;}
+    .prof-num{color:rgba(124,58,237,.7);font-weight:700;min-width:28px;}
+    .prof-name{color:#e2e8f0;font-weight:600;flex:1;}
+    .prof-order{color:rgba(0,212,255,.6);font-family:monospace;font-size:11px;}
+    .prof-header{font-size:11px;color:rgba(226,232,240,.4);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.06);}
     .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;}
     .btn{border:none;border-radius:10px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;transition:all .18s;}
     .btn-ok{background:linear-gradient(135deg,#00d4ff,#7c3aed);color:#fff;}
@@ -57,6 +67,7 @@
     .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
     .chip{background:rgba(0,212,255,.06);border:1px solid rgba(0,212,255,.18);color:rgba(226,232,240,.65);border-radius:20px;padding:5px 13px;font-size:12px;cursor:pointer;transition:all .18s;}
     .chip:hover{background:rgba(0,212,255,.13);color:#e2e8f0;}
+    .warn{background:rgba(255,160,0,.08);border:1px solid rgba(255,160,0,.25);color:#ffa500;border-radius:10px;padding:8px 12px;font-size:12px;margin-top:8px;}
   </style>
 </head>
 <body>
@@ -71,7 +82,7 @@
 <div class="chat" id="chat"></div>
 
 <div class="iarea">
-  <input type="text" id="inp" placeholder='Ej: "Netflix proveedor cuenta completa para Juan precio 15"' autocomplete="off"/>
+  <input type="text" id="inp" placeholder='Ej: "Disney proveedor 7 perfiles nombrelos gamsgo precio 5"' autocomplete="off"/>
   <button class="sbtn" id="sbtn" onclick="send()">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
   </button>
@@ -108,18 +119,34 @@ function showTyping(){
 }
 function hideTyping(){ const t=document.getElementById('typ'); if(t) t.remove(); }
 
-function buildCard(s){
+function buildProfileListHTML(profileList){
+  if(!profileList || profileList.length === 0) return '';
+  const hasOrders = profileList.some(p => p.orderNumber);
+  let h = `<div class="prof-list">
+    <div class="prof-header">${profileList.length} perfil(es) a registrar</div>`;
+  for(let i=0;i<profileList.length;i++){
+    const p = profileList[i];
+    h += `<div class="prof-item">
+      <span class="prof-num">#${i+1}</span>
+      <span class="prof-name">${esc(p.name||'Sin nombre')}</span>
+      ${p.orderNumber ? `<span class="prof-order">Orden: ${esc(p.orderNumber)}</span>` : ''}
+    </div>`;
+  }
+  h += '</div>';
+  return h;
+}
+
+function buildCard(s, profileList){
   const rows=[
     ['🎬 Plataforma', s.platform||'?'],
     ['📦 Fuente', s.source||'?'],
     ['🔑 Tipo', s.type||'?'],
   ];
-  if(s.clientName) rows.push(['👤 Cliente', s.clientName]);
-  if(s.price!=null) rows.push(['💰 Precio', '$'+s.price]);
+  if(s.price!=null) rows.push(['💰 Precio por perfil', '$'+s.price]);
   if(s.duration) rows.push(['📅 Duración', s.duration+' mes(es)']);
-  if(s.profileCount>1) rows.push(['👥 Perfiles', s.profileCount]);
   let h='<div class="card">'+rows.map(r=>`<div class="row"><span class="lbl">${r[0]}</span><span class="val">${esc(String(r[1]))}</span></div>`).join('')+'</div>';
   if(s.account) h+=`<div class="acnt">✅ ${esc(s.account)}</div>`;
+  if(profileList && profileList.length > 0) h += buildProfileListHTML(profileList);
   return h;
 }
 
@@ -134,20 +161,24 @@ async function doRegister(){
   killBtns();
   const d=pending; pending=null;
   const body={
-    type:d.intent.type, source:d.intent.source, platform:d.intent.platform,
-    clientName:d.intent.clientName, price:d.intent.price, duration:d.intent.duration,
-    profileCount:d.intent.profileCount, orderNumber:d.intent.orderNumber,
+    type:d.intent.type,
+    source:d.intent.source,
+    platform:d.intent.platform,
+    price:d.intent.price,
+    duration:d.intent.duration,
     accountId:d.account?d.account.id:null,
     email:d.account?d.account.email:d.manualEmail,
     password:d.account?d.account.password:d.manualPassword,
+    profiles: d.profileList || [{ name: d.intent.clientName||null, orderNumber: null }]
   };
   try{
     const r=await fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j=await r.json();
     hideTyping();
     if(j.id){
-      addMsg('bot','🎉 <strong>Venta registrada con exito!</strong>',
-        `<div class="ok-chip">✅ ID de venta: #${j.id}</div>
+      const cnt = d.profileList ? d.profileList.length : 1;
+      addMsg('bot',`🎉 <strong>Venta registrada con exito!</strong>`,
+        `<div class="ok-chip">✅ ID: #${j.id} — ${cnt} perfil(es) creado(s)</div>
         <div class="chips"><span class="chip" onclick="inp.focus()">+ Registrar otra venta</span></div>`);
     } else {
       addMsg('bot','❌ Error: '+esc(j.error||'Error desconocido'));
@@ -162,19 +193,19 @@ function doCancel(){
   addMsg('bot','Cancelado. Que otra venta quieres registrar?');
 }
 
-function showManual(intent){
-  pending={intent,account:null,manualEmail:'',manualPassword:''};
+function showManual(intent, profileList){
+  pending={intent,account:null,manualEmail:'',manualPassword:'',profileList};
   const id='mf'+Date.now();
   const xtra=`<div class="mform" id="${id}">
-    <p>Ingresa los datos de la cuenta manualmente:</p>
+    <p>No encontre cuenta disponible. Ingresa los datos de la cuenta manualmente:</p>
     <input type="email" placeholder="Correo de la cuenta" oninput="pending.manualEmail=this.value"/>
-    <input type="text" placeholder="Contrasena" oninput="pending.manualPassword=this.value"/>
+    <input type="text" placeholder="Contrasena de la cuenta" oninput="pending.manualPassword=this.value"/>
     <div class="btns">
       <button class="btn btn-ok" onclick="manualOk('${id}')">Registrar</button>
       <button class="btn btn-no" onclick="doCancel()">Cancelar</button>
     </div>
   </div>`;
-  addMsg('bot','No encontre cuenta disponible. Ingresa los datos manualmente:',xtra);
+  addMsg('bot','⚠️ No hay cuenta disponible de esa plataforma en ese stock.',xtra);
 }
 
 async function manualOk(fid){
@@ -208,20 +239,20 @@ async function send(){
     }else if(j.type==='cancel'){
       pending=null; addMsg('bot',esc(j.text||'Cancelado.'));
     }else if(j.type==='error'){
-      addMsg('bot',esc(j.text||'Error.'));
+      addMsg('bot', `<span style="color:#fca5a5">${esc(j.text||'Error.')}</span>`);
     }else if(j.type==='hint'||j.type==='missing'){
       addMsg('bot',fmt(j.text||''));
     }else if(j.type==='confirm_prompt'){
-      pending={intent:j.intent,account:j.account};
-      const card=buildCard(j.summary);
+      pending={intent:j.intent,account:j.account,profileList:j.profileList};
+      const card=buildCard(j.summary, j.profileList);
       const btns=`<div class="btns">
         <button class="btn btn-ok" onclick="doRegister()">✅ Confirmar y registrar</button>
         <button class="btn btn-no" onclick="doCancel()">✕ Cancelar</button>
       </div>`;
-      addMsg('bot','Registramos esta venta?',card+btns);
+      addMsg('bot','Verifica y confirma esta venta:',card+btns);
     }else if(j.type==='no_account'){
-      addMsg('bot','Resumen:',buildCard(j.summary));
-      showManual(j.intent);
+      addMsg('bot','Resumen:',buildCard(j.summary, j.profileList));
+      showManual(j.intent, j.profileList);
     }else{
       addMsg('bot',fmt(JSON.stringify(j)));
     }
@@ -230,11 +261,12 @@ async function send(){
 }
 
 setTimeout(()=>{
-  addMsg('bot','Hola! 👋 Soy tu asistente de registro de ventas.\n\nDime la venta que quieres registrar y la proceso en segundos.',
+  addMsg('bot',
+    'Hola! 👋 Dime la venta que quieres registrar.\n\nPuedes incluir nombres numerados y numeros de orden:',
     `<div class="chips">
-      <span class="chip" onclick="inp.value='Netflix proveedor cuenta completa para Juan precio 15';inp.focus()">Netflix proveedor completa</span>
-      <span class="chip" onclick="inp.value='Spotify stock propio perfil para Maria precio 8';inp.focus()">Spotify propio perfil</span>
-      <span class="chip" onclick="inp.value='Disney proveedor 2 perfiles precio 5';inp.focus()">Disney 2 perfiles</span>
+      <span class="chip" onclick="inp.value='Disney proveedor 7 perfiles nombrelos gamsgo precio 5';inp.focus()">Disney 7 perfiles gamsgo1..7</span>
+      <span class="chip" onclick="inp.value='Netflix proveedor cuenta completa para Juan precio 15';inp.focus()">Netflix completa</span>
+      <span class="chip" onclick="inp.value='Spotify propio perfil para Maria orden ORD-001 precio 8';inp.focus()">Spotify perfil con orden</span>
     </div>`);
 },300);
 </script>
