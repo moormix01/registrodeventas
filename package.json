@@ -1,7 +1,7 @@
 {
   "name": "registrodeventas",
   "version": "1.0.0",
-  "description": "Asistente de Registro de Ventas",
+  "description": "Asistente IA de Ventas",
   "main": "server.js",
   "engines": {
     "node": ">=18"
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "express": "^4.19.2",
-    "pg": "^8.11.3"
+    "pg": "^8.11.3",
+    "openai": "^4.52.0"
   }
 }
