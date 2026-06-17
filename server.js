@@ -45,7 +45,13 @@ function extractNewEmail(t) {
 // ─── Intent detection ─────────────────────────────────────────────────────────
 
 function detectIntent(text) {
-  const l = text.toLowerCase();
+  const l = text.toLowerCase().trim();
+
+  if (/^\*+$|^★$|^menu$|^men[uú]$|^start$|^\/$/.test(l))
+    return { intent: 'menu' };
+
+  if (/elimina[r ]?\s*(todos?\s+los?\s+)?venci|borra[r ]?\s*(todos?\s+los?\s+)?venci|limpiar?\s*(los?\s+)?venci|limpiar?\s+base|borrar?\s+todo\s+lo\s+venci/.test(l))
+    return { intent: 'cleanup' };
 
   if (/venc|caduc|expirar|por\s+vencer|cu[aá]nto\s+(?:les?\s+)?queda/.test(l))
     return { intent: 'expiring', dias: extractDays(l) };
@@ -113,7 +119,7 @@ async function getExpiring(dias) {
 
 async function getStock() {
   const [p, o] = await Promise.all([
-    pool.query(`SELECT platform, COUNT(*) AS n FROM provider_accounts WHERE status='active'   GROUP BY platform ORDER BY n DESC`),
+    pool.query(`SELECT platform, COUNT(*) AS n FROM provider_accounts WHERE status='active'    GROUP BY platform ORDER BY n DESC`),
     pool.query(`SELECT platform, COUNT(*) AS n FROM own_accounts        WHERE status='available' GROUP BY platform ORDER BY n DESC`)
   ]);
   return { proveedor: p.rows, propio: o.rows };
@@ -140,11 +146,11 @@ async function searchAccounts(platform, source) {
   const pat = '%' + (platform||'') + '%';
   const res = {};
   if (source === 'provider' || source === 'ambos') {
-    const r = await pool.query(`SELECT id,email,platform FROM provider_accounts WHERE status='active'    AND platform ILIKE $1 LIMIT 5`, [pat]);
+    const r = await pool.query(`SELECT id,email,password,platform FROM provider_accounts WHERE status='active'    AND platform ILIKE $1 LIMIT 5`, [pat]);
     res.proveedor = r.rows;
   }
   if (source === 'own' || source === 'ambos') {
-    const r = await pool.query(`SELECT id,email,platform FROM own_accounts    WHERE status='available' AND platform ILIKE $1 LIMIT 5`, [pat]);
+    const r = await pool.query(`SELECT id,email,password,platform FROM own_accounts    WHERE status='available' AND platform ILIKE $1 LIMIT 5`, [pat]);
     res.stock_propio = r.rows;
   }
   return res;
@@ -164,6 +170,56 @@ async function updateEmail(oldEmail, newEmail, newPass) {
     }
     await client.query('COMMIT');
     return { ok: true, log };
+  } catch(e) {
+    await client.query('ROLLBACK');
+    return { ok: false, error: e.message };
+  } finally { client.release(); }
+}
+
+async function cleanupExpired() {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Guardar IDs de cuentas a liberar
+    const expFull = await client.query(`
+      SELECT account_id, account_source FROM full_account_sales
+      WHERE duration IS NOT NULL AND (purchase_date + (duration * INTERVAL '30 days')) < NOW()
+        AND account_id IS NOT NULL`);
+    const expGroups = await client.query(`
+      SELECT DISTINCT pg.account_id, pg.account_source FROM profile_groups pg
+      JOIN profile_sales ps ON ps.group_id = pg.id
+      WHERE pg.duration IS NOT NULL AND (ps.purchase_date + (pg.duration * INTERVAL '30 days')) < NOW()
+        AND pg.account_id IS NOT NULL`);
+
+    // Eliminar profile_sales vencidos
+    const ps = await client.query(`
+      DELETE FROM profile_sales ps USING profile_groups pg
+      WHERE ps.group_id = pg.id AND pg.duration IS NOT NULL
+        AND (ps.purchase_date + (pg.duration * INTERVAL '30 days')) < NOW()`);
+
+    // Eliminar profile_groups sin perfiles restantes
+    const pg = await client.query(`
+      DELETE FROM profile_groups
+      WHERE id NOT IN (SELECT DISTINCT group_id FROM profile_sales WHERE group_id IS NOT NULL)`);
+
+    // Eliminar full_account_sales vencidos
+    const fa = await client.query(`
+      DELETE FROM full_account_sales
+      WHERE duration IS NOT NULL AND (purchase_date + (duration * INTERVAL '30 days')) < NOW()`);
+
+    // Liberar cuentas (restaurar status)
+    for (const row of [...expFull.rows, ...expGroups.rows]) {
+      if (row.account_id) {
+        if (row.account_source === 'provider')
+          await client.query("UPDATE provider_accounts SET status='active' WHERE id=$1", [row.account_id]);
+        if (row.account_source === 'own')
+          await client.query("UPDATE own_accounts SET status='available' WHERE id=$1", [row.account_id]);
+      }
+    }
+
+    await client.query('COMMIT');
+    return { ok: true, perfiles: ps.rowCount, grupos: pg.rowCount, completas: fa.rowCount };
   } catch(e) {
     await client.query('ROLLBACK');
     return { ok: false, error: e.message };
@@ -230,12 +286,19 @@ app.post('/api/accounts/search', async (req, res) => {
   catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// ─── Cleanup expired endpoint ─────────────────────────────────────────────────
+
+app.post('/api/cleanup-expired', async (req, res) => {
+  if (!pool) return res.status(503).json({ error: 'Sin base de datos' });
+  try { res.json(await cleanupExpired()); }
+  catch(e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
 // ─── Main chat endpoint ───────────────────────────────────────────────────────
 
 app.post('/api/chat', async (req, res) => {
   const { message, action, data } = req.body;
 
-  // Direct DB actions confirmed by user
   if (action === 'do_update_email') {
     if (!pool) return res.json({ reply: '❌ Sin base de datos.' });
     try {
@@ -248,24 +311,45 @@ app.post('/api/chat', async (req, res) => {
     } catch(e) { return res.json({ reply: '❌ Error: ' + e.message }); }
   }
 
+  if (action === 'do_cleanup') {
+    if (!pool) return res.json({ reply: '❌ Sin base de datos.' });
+    try {
+      const r = await cleanupExpired();
+      if (r.ok) {
+        const total = r.perfiles + r.completas;
+        if (total === 0) return res.json({ reply: '✅ No había registros vencidos. La base de datos ya estaba limpia.' });
+        return res.json({ reply: `🗑️ **Limpieza completada:**\n\n• Cuentas completas eliminadas: **${r.completas}**\n• Perfiles eliminados: **${r.perfiles}**\n• Grupos de perfiles eliminados: **${r.grupos}**\n\n✅ No queda ningún registro vencido en la base de datos.` });
+      }
+      return res.json({ reply: '❌ Error al limpiar: ' + r.error });
+    } catch(e) { return res.json({ reply: '❌ Error: ' + e.message }); }
+  }
+
   if (!pool) {
-    return res.json({ reply: '⚠️ La base de datos no está configurada todavía.\nSigue los pasos del panel lateral para agregar DATABASE_URL en Render.' });
+    return res.json({ reply: '⚠️ La base de datos no está configurada todavía.' });
   }
 
   const { intent, dias, emails, platform, source, query, form } = detectIntent(message);
 
   try {
-    // ── Greeting ─────────────────────────────────────────────────────────────
+    if (intent === 'menu') {
+      return res.json({ reply: '¿Qué deseas hacer?', action: 'show_menu' });
+    }
+
+    if (intent === 'cleanup') {
+      return res.json({
+        reply: '⚠️ Esto eliminará **permanentemente** todos los registros vencidos de la base de datos. Esta acción no se puede deshacer. ¿Confirmas?',
+        action: 'confirm_cleanup'
+      });
+    }
+
     if (intent === 'greeting') {
-      return res.json({ reply: '¡Hola! 👋 ¿Qué necesitas hoy?\n\nPuedo ayudarte con:\n• Registrar ventas\n• Ver cuentas por vencer\n• Buscar pedidos por correo\n• Ver stock disponible\n• Actualizar correos en toda la base de datos' });
+      return res.json({ reply: '¡Hola! 👋 ¿Qué necesitas hoy?\n\nEscribe **\\*** para ver el menú de opciones, o dime directamente qué necesitas.' });
     }
 
-    // ── Help ─────────────────────────────────────────────────────────────────
     if (intent === 'help') {
-      return res.json({ reply: '📋 **Lo que puedo hacer:**\n\n📝 *Registrar ventas*\n• "Registrar perfil Disney"\n• "Registrar cuenta completa Netflix"\n• O usa el botón + del menú\n\n📅 *Vencimientos*\n• "Qué cuentas vencen esta semana"\n• "Qué vence en 15 días"\n\n🔍 *Buscar pedidos*\n• "Dame los pedidos del correo usuario@gmail.com"\n• "Pedidos del cliente Juan"\n\n📦 *Stock*\n• "Cuánto stock disponible hay"\n• "Buscar cuenta Disney en proveedor"\n\n✏️ *Actualizar correo*\n• "Reemplaza viejo@correo.com por nuevo@correo.com"\n\n🖼️ *Leer imágenes*\n• Pega o adjunta una captura de pantalla' });
+      return res.json({ reply: '📋 **Lo que puedo hacer:**\n\n📝 *Registrar ventas*\n• "Registrar perfil Disney"\n• "Registrar cuenta completa Netflix"\n\n📅 *Vencimientos*\n• "Qué cuentas vencen esta semana"\n• "Qué vence en 15 días"\n\n🔍 *Buscar pedidos*\n• "Dame los pedidos del correo usuario@gmail.com"\n\n📦 *Stock*\n• "Cuánto stock disponible hay"\n\n✏️ *Actualizar correo*\n• "Reemplaza viejo@correo.com por nuevo@correo.com"\n\n🗑️ *Eliminar vencidos*\n• "Eliminar registros vencidos"\n\n💡 *Tip:* Escribe **\\*** para ver el menú visual de opciones.' });
     }
 
-    // ── Show registration form ────────────────────────────────────────────────
     if (intent === 'show_form') {
       return res.json({
         reply: form === 'profile'
@@ -276,12 +360,10 @@ app.post('/api/chat', async (req, res) => {
       });
     }
 
-    // ── Ask type ──────────────────────────────────────────────────────────────
     if (intent === 'ask_type') {
       return res.json({ reply: '¿Qué tipo de venta quieres registrar?', action: 'ask_type' });
     }
 
-    // ── Expiring accounts ─────────────────────────────────────────────────────
     if (intent === 'expiring') {
       const r = await getExpiring(dias);
       const total = r.completas.length + r.perfiles.length;
@@ -307,7 +389,6 @@ app.post('/api/chat', async (req, res) => {
       return res.json({ reply });
     }
 
-    // ── Stock ─────────────────────────────────────────────────────────────────
     if (intent === 'stock') {
       const s = await getStock();
       let reply = '📦 **Stock disponible:**\n\n';
@@ -323,7 +404,6 @@ app.post('/api/chat', async (req, res) => {
       return res.json({ reply });
     }
 
-    // ── Search orders ─────────────────────────────────────────────────────────
     if (intent === 'search_orders') {
       if (!query) return res.json({ reply: '¿De qué correo o cliente quieres los pedidos? Dime el correo o nombre.' });
       const r = await searchOrders(query);
@@ -342,7 +422,6 @@ app.post('/api/chat', async (req, res) => {
       return res.json({ reply });
     }
 
-    // ── Search account ────────────────────────────────────────────────────────
     if (intent === 'search_account') {
       if (!platform) return res.json({ reply: '¿Qué plataforma quieres buscar? (Ej: Netflix, Disney, Spotify...)' });
       const r = await searchAccounts(platform, source||'ambos');
@@ -354,7 +433,6 @@ app.post('/api/chat', async (req, res) => {
       return res.json({ reply });
     }
 
-    // ── Update email ──────────────────────────────────────────────────────────
     if (intent === 'update_email') {
       if (!emails) {
         return res.json({ reply: 'Para actualizar un correo necesito los dos. Ejemplo:\n_"Reemplaza correo **viejo@correo.com** por **nuevo@correo.com**"_' });
@@ -367,12 +445,11 @@ app.post('/api/chat', async (req, res) => {
     }
 
     if (intent === 'update_pass') {
-      return res.json({ reply: 'Para actualizar la contraseña dime:\n_"Reemplaza **viejo@correo.com** por **nuevo@correo.com**"_ si cambió el correo, o dime el correo y la nueva contraseña.' });
+      return res.json({ reply: 'Para actualizar la contraseña dime el correo y la nueva clave, o dime los dos correos si también cambió el correo.' });
     }
 
-    // ── Unknown ───────────────────────────────────────────────────────────────
     return res.json({
-      reply: 'No entendí bien eso 🤔 Puedo ayudarte con:\n\n• Registrar venta (perfil o completa)\n• Ver cuentas por vencer\n• Buscar pedidos\n• Ver stock disponible\n• Actualizar correos\n\nEscribe **"ayuda"** para ver todos los comandos.'
+      reply: 'No entendí bien eso 🤔\n\nEscribe **\\*** para ver el menú de opciones, o escribe **"ayuda"** para ver los comandos disponibles.'
     });
 
   } catch(e) {
