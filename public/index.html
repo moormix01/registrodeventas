@@ -19,7 +19,10 @@
     .menu-section{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;padding:8px 8px 4px;}
     .menu-btn{width:100%;background:none;border:none;border-radius:9px;padding:9px 10px;cursor:pointer;display:flex;align-items:center;gap:8px;color:rgba(226,232,240,.6);font-size:13px;text-align:left;transition:all .18s;}
     .menu-btn:hover{background:rgba(0,212,255,.08);color:var(--text);}
+    .menu-btn.danger:hover{background:rgba(239,68,68,.09);color:#ef4444;}
     .menu-btn .ico{font-size:15px;width:20px;text-align:center;}
+    .menu-btn.star-btn{color:var(--accent);border:1px solid rgba(0,212,255,.18);background:rgba(0,212,255,.04);}
+    .menu-btn.star-btn:hover{background:rgba(0,212,255,.12);}
     .sidebar-footer{padding:12px;border-top:1px solid var(--border);}
     .db-status{font-size:11px;padding:5px 10px;border-radius:8px;font-weight:600;text-align:center;}
     .db-status.ok{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.25);color:#10b981;}
@@ -44,7 +47,6 @@
     .msg.user .bbl strong,.msg.user .bbl b{color:#e0d4ff;}
     .bbl code{background:rgba(0,212,255,.1);padding:1px 6px;border-radius:4px;font-size:12px;font-family:monospace;}
     .bbl em{color:rgba(226,232,240,.65);font-style:normal;}
-
     .img-prev{max-width:180px;border-radius:10px;border:1px solid var(--border);display:block;margin-bottom:6px;}
 
     /* Typing */
@@ -53,6 +55,15 @@
     .dot:nth-child(2){animation-delay:.15s;}
     .dot:nth-child(3){animation-delay:.3s;}
     @keyframes bop{0%,80%,100%{transform:translateY(0);}40%{transform:translateY(-7px);opacity:.9;}}
+
+    /* ── Star Menu Grid ── */
+    .menu-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px;}
+    .mgrid-btn{background:rgba(0,212,255,.04);border:1px solid rgba(0,212,255,.16);border-radius:13px;padding:14px 10px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;transition:all .2s;width:100%;}
+    .mgrid-btn:hover{background:rgba(0,212,255,.11);border-color:rgba(0,212,255,.38);transform:translateY(-2px);}
+    .mgrid-btn.red{border-color:rgba(239,68,68,.22);background:rgba(239,68,68,.04);}
+    .mgrid-btn.red:hover{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.4);}
+    .mgrid-ico{font-size:22px;}
+    .mgrid-label{font-size:11.5px;color:var(--text);font-weight:600;text-align:center;line-height:1.3;}
 
     /* Forms */
     .form-wrap{margin-top:8px;}
@@ -95,6 +106,8 @@
     .btn-ok:disabled{opacity:.35;cursor:not-allowed;}
     .btn-no{background:rgba(255,255,255,.05);color:rgba(226,232,240,.5);border:1px solid rgba(255,255,255,.09);}
     .btn-no:hover{background:rgba(255,255,255,.09);}
+    .btn-red{background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;}
+    .btn-red:hover{opacity:.85;}
     /* Type choice */
     .type-row{display:flex;gap:10px;margin-top:8px;}
     .tc{flex:1;padding:14px 12px;border:none;border-radius:13px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:5px;font-weight:700;font-size:13px;transition:all .18s;}
@@ -145,12 +158,9 @@
     .send-btn{background:linear-gradient(135deg,var(--accent),var(--purple));border:none;border-radius:9px;width:44px;height:44px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:opacity .18s;}
     .send-btn:hover{opacity:.82;}
     .send-btn:disabled{opacity:.35;cursor:not-allowed;}
-
     #fileInput{display:none;}
 
-    @media(max-width:600px){
-      .sidebar{display:none;}
-    }
+    @media(max-width:600px){.sidebar{display:none;}}
   </style>
 </head>
 <body>
@@ -162,9 +172,11 @@
     <div><h1>Ventas IA</h1><p>Asistente de registro</p></div>
   </div>
   <div class="sidebar-menu">
+    <button class="menu-btn star-btn" onclick="showStarMenu()"><span class="ico">★</span>Menú rápido</button>
+
     <div class="menu-section">Registrar</div>
-    <button class="menu-btn" onclick="quickCmd('Registrar perfil')"><span class="ico">📺</span>Perfil</button>
-    <button class="menu-btn" onclick="quickCmd('Registrar cuenta completa')"><span class="ico">🔑</span>Cuenta completa</button>
+    <button class="menu-btn" onclick="showProfileForm()"><span class="ico">📺</span>Perfil</button>
+    <button class="menu-btn" onclick="showFullForm()"><span class="ico">🔑</span>Cuenta completa</button>
 
     <div class="menu-section">Consultas</div>
     <button class="menu-btn" onclick="quickCmd('Qué cuentas vencen esta semana?')"><span class="ico">📅</span>Vencimientos</button>
@@ -173,6 +185,7 @@
 
     <div class="menu-section">Administrar</div>
     <button class="menu-btn" onclick="showUpdateEmail()"><span class="ico">✏️</span>Actualizar correo</button>
+    <button class="menu-btn danger" onclick="confirmDeleteExpired()"><span class="ico">🗑️</span>Eliminar vencidos</button>
     <button class="menu-btn" onclick="quickCmd('ayuda')"><span class="ico">❓</span>Ayuda</button>
   </div>
   <div class="sidebar-footer">
@@ -195,7 +208,7 @@
       <button class="icon-btn" title="Adjuntar imagen" onclick="document.getElementById('fileInput').click()">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
       </button>
-      <textarea id="inp" rows="1" placeholder="Escribe o usa los botones del menú... (Ej: qué vence esta semana)" oninput="autoH(this)"></textarea>
+      <textarea id="inp" rows="1" placeholder="Escribe * para ver el menú de opciones..." oninput="autoH(this)"></textarea>
       <button class="send-btn" id="sbtn" onclick="send()">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
       </button>
@@ -212,7 +225,7 @@
 // ─── State ──────────────────────────────────────────────────────────────────
 let busy = false;
 let attachedOcrText = null;
-let pendingConfirm  = null; // for update-email confirm
+let pendingConfirm  = null;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 const $   = id => document.getElementById(id);
@@ -222,7 +235,7 @@ const inp  = $('inp');
 function autoH(el){ el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,110)+'px'; }
 function scroll(){ chat.scrollTop = chat.scrollHeight; }
 function setLock(v){ busy=v; $('sbtn').disabled=v; inp.disabled=v; }
-function killBtns(){ document.querySelectorAll('.btn,.tc,.menu-btn').forEach(b=>b.disabled=true); }
+function killBtns(){ document.querySelectorAll('.btn,.tc,.menu-btn,.mgrid-btn,.chip').forEach(b=>b.disabled=true); }
 
 const esc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
@@ -249,10 +262,59 @@ function showTyping(){
 }
 function hideTyping(){ const t=$('typ'); if(t) t.remove(); }
 
-// ─── Quick commands ─────────────────────────────────────────────────────────
+// ─── Quick commands ──────────────────────────────────────────────────────────
 function quickCmd(text){ inp.value=text; send(); }
 
-// ─── Order search shortcut ──────────────────────────────────────────────────
+// ─── Star Menu ───────────────────────────────────────────────────────────────
+function showStarMenu(){
+  addMsg('user','★');
+  const grid = `
+    <div class="menu-grid">
+      <button class="mgrid-btn" onclick="showProfileForm();killBtns()"><span class="mgrid-ico">📺</span><span class="mgrid-label">Registrar Perfil</span></button>
+      <button class="mgrid-btn" onclick="showFullForm();killBtns()"><span class="mgrid-ico">🔑</span><span class="mgrid-label">Cuenta Completa</span></button>
+      <button class="mgrid-btn" onclick="killBtns();quickCmd('Qué cuentas vencen esta semana?')"><span class="mgrid-ico">📅</span><span class="mgrid-label">Ver Vencimientos</span></button>
+      <button class="mgrid-btn" onclick="killBtns();quickCmd('Cuánto stock disponible hay?')"><span class="mgrid-ico">📦</span><span class="mgrid-label">Ver Stock</span></button>
+      <button class="mgrid-btn" onclick="showOrderSearch();killBtns()"><span class="mgrid-ico">🔍</span><span class="mgrid-label">Buscar Pedidos</span></button>
+      <button class="mgrid-btn" onclick="showUpdateEmail();killBtns()"><span class="mgrid-ico">✏️</span><span class="mgrid-label">Actualizar Correo</span></button>
+      <button class="mgrid-btn red" onclick="confirmDeleteExpired();killBtns()"><span class="mgrid-ico">🗑️</span><span class="mgrid-label">Eliminar Vencidos</span></button>
+      <button class="mgrid-btn" onclick="document.getElementById('fileInput').click();killBtns()"><span class="mgrid-ico">🖼️</span><span class="mgrid-label">Leer Imagen</span></button>
+    </div>`;
+  addMsg('bot','¿Qué deseas hacer?', grid);
+}
+
+// ─── Delete expired ───────────────────────────────────────────────────────────
+function confirmDeleteExpired(){
+  addMsg('bot',
+    '⚠️ Esto eliminará **permanentemente** todos los registros vencidos de Neon. No se puede deshacer. ¿Confirmas?',
+    `<div class="ab">
+       <button class="btn btn-red" onclick="doDeleteExpired()">🗑️ Sí, eliminar todo</button>
+       <button class="btn btn-no" onclick="addMsg('bot','Cancelado.')">Cancelar</button>
+     </div>`);
+}
+
+async function doDeleteExpired(){
+  killBtns(); setLock(true);
+  addMsg('user','Sí, eliminar vencidos'); showTyping();
+  try{
+    const r=await fetch('/api/cleanup-expired',{method:'POST',headers:{'Content-Type':'application/json'}});
+    const j=await r.json();
+    hideTyping();
+    if(j.ok){
+      const total = j.perfiles + j.completas;
+      if(total===0){
+        addMsg('bot','✅ No había registros vencidos. La base de datos ya estaba limpia.');
+      } else {
+        addMsg('bot',
+          `🗑️ **Limpieza completada:**\n\n• Cuentas completas eliminadas: **${j.completas}**\n• Perfiles eliminados: **${j.perfiles}**\n• Grupos de perfiles eliminados: **${j.grupos}**\n\n✅ No queda ningún registro vencido en Neon.`);
+      }
+    } else {
+      addMsg('bot','❌ Error al eliminar: '+(j.error||'Error desconocido'));
+    }
+  }catch(e){ hideTyping(); addMsg('bot','❌ Error de conexión: '+e.message); }
+  setLock(false);
+}
+
+// ─── Order search shortcut ───────────────────────────────────────────────────
 function showOrderSearch(){
   addMsg('bot','¿De qué correo o cliente quieres ver los pedidos?',
     `<div style="margin-top:8px;display:flex;gap:8px">
@@ -267,7 +329,7 @@ function searchOrders(){
   quickCmd('Dame los pedidos del correo '+q);
 }
 
-// ─── Update email shortcut ──────────────────────────────────────────────────
+// ─── Update email shortcut ───────────────────────────────────────────────────
 function showUpdateEmail(){
   addMsg('bot','Dime el correo actual y el correo nuevo:',
     `<div class="form-card" style="margin-top:8px">
@@ -302,10 +364,8 @@ function submitUpdateEmail(){
 
 async function doConfirmedAction(){
   if(!pendingConfirm) return;
-  killBtns();
-  setLock(true);
-  addMsg('user','Sí, confirmar');
-  showTyping();
+  killBtns(); setLock(true);
+  addMsg('user','Sí, confirmar'); showTyping();
   const pc = pendingConfirm; pendingConfirm=null;
   try{
     const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pc)});
@@ -316,9 +376,7 @@ async function doConfirmedAction(){
   setLock(false);
 }
 
-// ─── Registration forms ──────────────────────────────────────────────────────
-let _profRows = 1;
-
+// ─── Registration forms ───────────────────────────────────────────────────────
 function showProfileForm(prefill={}){
   const pf = prefill.platform || '';
   const fid = 'fp'+Date.now();
@@ -434,12 +492,11 @@ async function autoSearchAccount(fid){
   try{
     const r=await fetch('/api/accounts/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:src,platform:pl})});
     const j=await r.json();
-    const accs = (j.proveedor||j.stock_propio||[]);
     const list = src==='provider' ? (j.proveedor||[]) : (j.stock_propio||[]);
     if(list.length>0){
       const a=list[0];
       if($(fid+'em')) $(fid+'em').value=a.email;
-      if($(fid+'pw')) $(fid+'pw').value=a.password;
+      if($(fid+'pw')) $(fid+'pw').value=a.password||'';
       if($(fid+'aid')) $(fid+'aid').value=a.id;
       srEl.className='sr ok'; srEl.textContent='✅ Encontrada: '+a.email; srEl.style.display='block';
     } else {
@@ -523,13 +580,13 @@ async function doRegister(){
       const lbl=d.type==='full'?'cuenta completa':cnt+' perfil(es)';
       addMsg('bot','🎉 **Venta registrada con éxito**',
         `<div class="ok-chip">✅ ID: #${j.id} — ${esc(lbl)}</div>
-         <div class="chips"><span class="chip" onclick="addMsg('bot','¿Qué necesitas ahora?')">+ Otra venta</span></div>`);
+         <div class="chips"><span class="chip" onclick="showStarMenu()">★ Menú de opciones</span></div>`);
     } else addMsg('bot','❌ Error: '+esc(j.error||'Error desconocido'));
   }catch(e){hideTyping();addMsg('bot','❌ Error de conexión.');}
   setLock(false);
 }
 
-// ─── Image / OCR ─────────────────────────────────────────────────────────────
+// ─── Image / OCR ──────────────────────────────────────────────────────────────
 document.getElementById('fileInput').addEventListener('change', e => {
   const f=e.target.files[0]; if(!f) return;
   handleImageFile(f); e.target.value='';
@@ -576,27 +633,32 @@ function removeImg(){
   $('ocrProg').style.display='none';
 }
 
-// ─── Send ────────────────────────────────────────────────────────────────────
+// ─── Send ─────────────────────────────────────────────────────────────────────
 inp.addEventListener('keydown', e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();} });
 
 async function send(){
   let text = inp.value.trim();
   if((!text && !attachedOcrText) || busy) return;
 
+  // Star menu detection
+  if(text && /^[\*★\/]+$|^men[uú]$|^menu$|^start$/i.test(text)){
+    inp.value=''; inp.style.height='auto';
+    showStarMenu();
+    return;
+  }
+
   // If OCR text available, prepend it
-  let displayText = text || '(imagen adjunta)';
   if(attachedOcrText){
     const ocr = attachedOcrText;
     removeImg();
     const combined = text ? `${text}\n\n[Texto de la imagen]:\n${ocr}` : `[Texto extraído de imagen]:\n${ocr}`;
-    // Show OCR block
     addMsg('user', text||'(imagen)', `<div class="ocr-box"><p>📷 Texto leído de la imagen:</p><textarea readonly>${esc(ocr)}</textarea></div>`);
     inp.value=''; inp.style.height='auto';
     await callChat(combined);
     return;
   }
 
-  addMsg('user', esc(displayText));
+  addMsg('user', esc(text));
   inp.value=''; inp.style.height='auto';
   await callChat(text);
 }
@@ -615,6 +677,7 @@ async function callChat(message){
 function processResponse(j){
   const reply = j.reply||'';
 
+  if(j.action==='show_menu'){ addMsg('bot',reply); showStarMenu(); return; }
   if(j.action==='show_profile_form'){ addMsg('bot',reply); showProfileForm(j.prefill||{}); return; }
   if(j.action==='show_full_form'){    addMsg('bot',reply); showFullForm(j.prefill||{});    return; }
 
@@ -637,23 +700,31 @@ function processResponse(j){
     return;
   }
 
+  if(j.action==='confirm_cleanup'){
+    addMsg('bot',reply,
+      `<div class="ab">
+         <button class="btn btn-red" onclick="doDeleteExpired()">🗑️ Sí, eliminar todo</button>
+         <button class="btn btn-no" onclick="addMsg('bot','Cancelado.')">Cancelar</button>
+       </div>`);
+    return;
+  }
+
   addMsg('bot', reply);
 }
 
-// ─── Health check ────────────────────────────────────────────────────────────
+// ─── Health check ─────────────────────────────────────────────────────────────
 fetch('/api/healthz').then(r=>r.json()).then(j=>{
   const s=$('dbStatus');
   if(j.db){ s.className='db-status ok'; s.textContent='✅ DB conectada'; }
 }).catch(()=>{});
 
-// ─── Welcome ─────────────────────────────────────────────────────────────────
+// ─── Welcome ──────────────────────────────────────────────────────────────────
 setTimeout(()=>{
-  addMsg('bot','¡Hola! 👋 Soy tu asistente de ventas.\n\nUsa el **menú** de la izquierda o escríbeme directamente. También puedes **pegar o adjuntar una foto** y leo el texto automáticamente.',
+  addMsg('bot','¡Hola! 👋 Soy tu asistente de ventas.\n\nEscribe **★** o **\\*** para ver el menú de opciones, o usa los botones del panel izquierdo.',
     `<div class="chips">
+       <span class="chip" onclick="showStarMenu()">★ Ver todas las opciones</span>
        <span class="chip" onclick="quickCmd('Qué cuentas vencen esta semana?')">📅 ¿Qué vence esta semana?</span>
        <span class="chip" onclick="quickCmd('Cuánto stock disponible hay?')">📦 Ver stock</span>
-       <span class="chip" onclick="showProfileForm()">📺 Registrar perfil</span>
-       <span class="chip" onclick="showFullForm()">🔑 Registrar cuenta completa</span>
      </div>`);
 },200);
 </script>
